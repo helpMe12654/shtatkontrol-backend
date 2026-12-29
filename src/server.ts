@@ -14,71 +14,79 @@ const ADMIN_TELEGRAM_ID = process.env.ADMIN_TELEGRAM_ID || '1226663482';
 const CATEGORIES = ['Сервис', 'Санитария', 'Безопасность', 'Стандарты', 'Культура'];
 const PROFESSIONS = ['general', 'официант', 'повар', 'бармен', 'хостес', 'курьер', 'управляющий'];
 
+// Честное перемешивание Фишера–Йетса
+function shuffle<T>(arr: T[]): T[] {
+  const a = [...arr];
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [a[i], a[j]] = [a[j], a[i]];
+  }
+  return a;
+}
+
 async function start() {
   await app.register(cors, { origin: true });
 
   // Запуск Telegram-бота
   startBot();
 
+  // ─── Отзывы ───
+  app.post('/api/reviews', async (request: any, reply: any) => {
+    const { rating, text, employeeName, telegramId } = request.body as {
+      rating?: number;
+      text?: string;
+      employeeName?: string;
+      telegramId?: string | null;
+    };
 
-    // ─── Отзывы ───
-    app.post('/api/reviews', async (request: any, reply: any) => {
-      const { rating, text, employeeName, telegramId } = request.body as {
-        rating?: number;
-        text?: string;
-        employeeName?: string;
-        telegramId?: string | null;
-      };
-  
-      if (!rating || rating < 1 || rating > 5) {
-        return reply.code(400).send({ error: 'Оценка от 1 до 5 обязательна' });
-      }
-      if (!employeeName) {
-        return reply.code(400).send({ error: 'Имя обязательно' });
-      }
-  
-      const tid = telegramId || null;
-      const existing = tid ? await prisma.review.findUnique({ where: { telegramId: tid } }) : null;
-  
-      let review;
-      if (existing) {
-        review = await prisma.review.update({
-          where: { id: existing.id },
-          data: { rating, text: text || null, employeeName },
-        });
-      } else {
-        review = await prisma.review.create({
-          data: { rating, text: text || null, employeeName, telegramId: tid },
-        });
-      }
-  
-      // Уведомление в Telegram
-      if (process.env.BOT_TOKEN) {
-        const TelegramBot = require('node-telegram-bot-api');
-        const tempBot = new TelegramBot(process.env.BOT_TOKEN);
-        const action = existing ? 'Обновлён отзыв' : 'Новый отзыв';
-        const stars = '⭐'.repeat(rating);
-        const msg = `${action}!\n\n👤 ${employeeName}\n${stars}\n\n${text || '(без текста)'}`;
-        
-        tempBot.sendMessage(ADMIN_TELEGRAM_ID, msg).catch(() => {});
-      }
-  
-      return review;
-    });
-  
-    app.get('/api/reviews', async () => {
-      return prisma.review.findMany({
-        orderBy: { createdAt: 'desc' },
+    if (!rating || rating < 1 || rating > 5) {
+      return reply.code(400).send({ error: 'Оценка от 1 до 5 обязательна' });
+    }
+    if (!employeeName) {
+      return reply.code(400).send({ error: 'Имя обязательно' });
+    }
+
+    const tid = telegramId || null;
+    const existing = tid ? await prisma.review.findUnique({ where: { telegramId: tid } }) : null;
+
+    let review;
+    if (existing) {
+      review = await prisma.review.update({
+        where: { id: existing.id },
+        data: { rating, text: text || null, employeeName },
       });
+    } else {
+      review = await prisma.review.create({
+        data: { rating, text: text || null, employeeName, telegramId: tid },
+      });
+    }
+
+    // Уведомление в Telegram
+    if (process.env.BOT_TOKEN) {
+      const TelegramBot = require('node-telegram-bot-api');
+      const tempBot = new TelegramBot(process.env.BOT_TOKEN);
+      const action = existing ? 'Обновлён отзыв' : 'Новый отзыв';
+      const stars = '⭐'.repeat(rating);
+      const msg = `${action}!\n\n👤 ${employeeName}\n${stars}\n\n${text || '(без текста)'}`;
+      tempBot.sendMessage(ADMIN_TELEGRAM_ID, msg).catch(() => {});
+    }
+
+    return review;
+  });
+
+  app.get('/api/reviews', async () => {
+    return prisma.review.findMany({
+      orderBy: { createdAt: 'desc' },
     });
-  
-    app.delete('/api/reviews/:id', async (request: any) => {
-      const { id } = request.params as { id: string };
-      await prisma.review.delete({ where: { id } });
-      return { ok: true };
-    });
-    
-  // ─── Вопросы (с перемешиванием) ───
+  });
+
+  app.delete('/api/reviews/:id', async (request: any) => {
+    const { id } = request.params as { id: string };
+    await prisma.review.delete({ where: { id } });
+    return { ok: true };
+  });
+
+  // ─── Вопросы (БЕЗ isCorrect, с перемешиванием) ───
   app.get('/api/questions', async (request: any) => {
     const { profession, count } = request.query as {
       profession?: string;
@@ -93,17 +101,49 @@ async function start() {
     const all = await prisma.question.findMany({
       where,
       include: {
-        options: { select: { id: true, text: true, isCorrect: true } },
+        options: { select: { id: true, text: true } },
       },
     });
 
-    const shuffled = all.sort(() => Math.random() - 0.5);
-    const picked = shuffled.slice(0, limit);
+    const picked = shuffle(all).slice(0, limit);
 
     return picked.map(q => ({
-      ...q,
-      options: q.options.sort(() => Math.random() - 0.5),
+      id: q.id,
+      text: q.text,
+      category: q.category,
+      options: shuffle(q.options),
     }));
+  });
+
+  // ─── Проверка одного ответа (подсветка без утечки) ───
+  app.post('/api/check-answer', async (request: any, reply: any) => {
+    const { questionId, selectedOptionId } = request.body as {
+      questionId?: string;
+      selectedOptionId?: string | null;
+    };
+
+    if (!questionId) {
+      return reply.code(400).send({ error: 'questionId обязателен' });
+    }
+
+    const options = await prisma.option.findMany({
+      where: { questionId },
+    });
+
+    const correct = options.find(o => o.isCorrect);
+    if (!correct) {
+      return reply.code(404).send({ error: 'У вопроса нет правильного ответа' });
+    }
+
+    const selected = selectedOptionId
+      ? options.find(o => o.id === selectedOptionId) || null
+      : null;
+
+    return {
+      isCorrect: !!(selected && selected.id === correct.id),
+      correctOptionId: correct.id,
+      correctText: correct.text,
+    };
   });
 
   // ─── Поиск вопроса по номеру ───
@@ -127,7 +167,7 @@ async function start() {
     return question;
   });
 
-  // ─── ВСЕ вопросы для админки ───
+  // ─── ВСЕ вопросы для админки (isCorrect нужен админу — оставлено) ───
   app.get('/api/admin/questions', async (request: any) => {
     const { profession } = request.query as { profession?: string };
 
@@ -354,26 +394,17 @@ async function start() {
     return { ok: true };
   });
 
-  // ─── Сохранить попытку ───
+  // ─── Сохранить попытку (счёт считает СЕРВЕР) ───
   app.post('/api/attempts', async (request: any, reply: any) => {
-    const { score, total, profession, employeeName, telegramId, answers } = request.body as {
-      score?: number;
-      total?: number;
+    const { profession, employeeName, telegramId, answers } = request.body as {
       profession?: string;
       employeeName?: string;
       telegramId?: string;
-      answers?: {
-        questionId: string;
-        selectedOptionId: string | null;
-        selectedText: string | null;
-        correctOptionId: string | null;
-        correctText: string | null;
-        isCorrect: boolean;
-      }[];
+      answers?: { questionId: string; selectedOptionId: string | null }[];
     };
 
-    if (typeof score !== 'number' || typeof total !== 'number') {
-      return reply.code(400).send({ error: 'score и total обязательны' });
+    if (!Array.isArray(answers) || answers.length === 0) {
+      return reply.code(400).send({ error: 'answers обязательны' });
     }
 
     const user = await prisma.user.upsert({
@@ -382,6 +413,50 @@ async function start() {
       create: { email: 'test@test.com', name: 'Тестовый Сотрудник' },
     });
 
+    let score = 0;
+    const rows: {
+      questionId: string;
+      questionNumber: number;
+      questionText: string;
+      selectedOptionId: string | null;
+      selectedText: string | null;
+      correctOptionId: string | null;
+      correctText: string | null;
+      isCorrect: boolean;
+      order: number;
+    }[] = [];
+
+    for (let i = 0; i < answers.length; i++) {
+      const a = answers[i];
+      const q = await prisma.question.findUnique({
+        where: { id: a.questionId },
+        include: { options: true },
+      });
+
+      if (!q) continue;
+
+      const correct = q.options.find(o => o.isCorrect) || null;
+      const selected = a.selectedOptionId
+        ? q.options.find(o => o.id === a.selectedOptionId) || null
+        : null;
+      const isCorrect = !!(selected && correct && selected.id === correct.id);
+
+      if (isCorrect) score++;
+
+      rows.push({
+        questionId: q.id,
+        questionNumber: q.number,
+        questionText: q.text,
+        selectedOptionId: selected ? selected.id : null,
+        selectedText: selected ? selected.text : null,
+        correctOptionId: correct ? correct.id : null,
+        correctText: correct ? correct.text : null,
+        isCorrect,
+        order: i + 1,
+      });
+    }
+
+    const total = rows.length;
     const percent = total === 0 ? 0 : Math.round((score / total) * 100);
     const passed = percent >= 66;
 
@@ -397,32 +472,13 @@ async function start() {
       },
     });
 
-    if (answers && Array.isArray(answers)) {
-      for (let i = 0; i < answers.length; i++) {
-        const a = answers[i];
-        const question = await prisma.question.findUnique({
-          where: { id: a.questionId },
-          select: { number: true, text: true },
-        });
-
-        await prisma.attemptAnswer.create({
-          data: {
-            attemptId: attempt.id,
-            questionId: a.questionId,
-            questionNumber: question?.number || 0,
-            questionText: question?.text || '',
-            selectedOptionId: a.selectedOptionId,
-            selectedText: a.selectedText,
-            correctOptionId: a.correctOptionId,
-            correctText: a.correctText,
-            isCorrect: a.isCorrect,
-            order: i + 1,
-          },
-        });
-      }
+    for (const r of rows) {
+      await prisma.attemptAnswer.create({
+        data: { ...r, attemptId: attempt.id },
+      });
     }
 
-    return { ok: true, attemptId: attempt.id, percent, passed };
+    return { ok: true, attemptId: attempt.id, score, total, percent, passed };
   });
 
   // ─── Статистика ───
@@ -436,7 +492,7 @@ async function start() {
     const where: any = {};
     if (profession && profession !== 'all') where.profession = profession;
     if (employeeName && employeeName !== 'all') where.employeeName = employeeName;
-    
+
     if (source === 'telegram') where.telegramId = { not: null };
     else if (source === 'browser') where.telegramId = null;
 
