@@ -627,6 +627,76 @@ async function start() {
 
   const port = process.env.PORT ? parseInt(process.env.PORT, 10) : 3000;
 
+  app.get('/api/menu', async () => {
+    const items = await prisma.menuItem.findMany({ where: { isActive: true } });
+    return items;
+  });
+  
+  // ================= ТРЕНАЖЁР ПО МЕНЮ =================
+
+// Вопрос: все ингредиенты блюда + 2-3 ловушки, перемешаны.
+// Ловушки берём из traps блюда И из ингредиентов других блюд,
+// чтобы нельзя было угадывать «это из супа — значит верно».
+app.get('/api/trainer/question', async () => {
+  const items = await prisma.menuItem.findMany({ where: { isActive: true } });
+  if (items.length === 0) {
+    return { error: 'Меню пусто — запустите seed-menu.ts' };
+  }
+
+  const dish = items[Math.floor(Math.random() * items.length)];
+
+  // Пул неверных вариантов: ловушки блюда + чужие ингредиенты
+  const foreign = items
+    .filter(i => i.id !== dish.id)
+    .flatMap(i => i.ingredients as string[]);
+  const pool = [...new Set([...(dish.traps as string[]), ...foreign])]
+    .filter(i => !(dish.ingredients as string[]).includes(i));
+
+  // Берём 2-3 ловушки
+  const trapCount = Math.min(pool.length, 2 + Math.floor(Math.random() * 2));
+  const traps = pool
+    .sort(() => Math.random() - 0.5)
+    .slice(0, trapCount);
+
+  const options = [...(dish.ingredients as string[]), ...traps]
+    .map(text => ({ text, sort: Math.random() }))
+    .sort((a, b) => a.sort - b.sort)
+    .map(o => o.text);
+
+  return {
+    questionId: dish.id,
+    dish: dish.name,
+    category: dish.category,
+    photoUrl: dish.photoUrl, // пока null — фронт умеет без фото
+    question: `Что входит в блюдо «${dish.name}»?`,
+    options, // пометок о правильности НЕТ — иначе читер через DevTools
+  };
+});
+
+// Проверка ответа: множество выбранного должно совпасть с составом блюда
+app.post('/api/trainer/check', async (req, reply) => {
+  const { questionId, selected } = req.body as {
+    questionId: string;
+    selected: string[];
+  };
+
+  const dish = await prisma.menuItem.findUnique({ where: { id: questionId } });
+  if (!dish) return reply.code(404).send({ error: 'Блюдо не найдено' });
+
+  const correct = dish.ingredients as string[];
+  const selectedSet = new Set(selected ?? []);
+
+  const missed = correct.filter(i => !selectedSet.has(i));   // забыли отметить
+  const wrong = (selected ?? []).filter(i => !correct.includes(i)); // лишнее
+
+  return {
+    isCorrect: missed.length === 0 && wrong.length === 0,
+    missed,   // что должно было войти, но не отмечено
+    wrong,    // что отмечено зря
+  };
+});
+
+
   try {
     await app.listen(port, '0.0.0.0');
     console.log(`🍳 Кухня: http://localhost:${port}`);

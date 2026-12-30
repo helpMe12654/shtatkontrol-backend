@@ -74,3 +74,15 @@ model Review {
   telegramId   String?  @unique
   createdAt    DateTime @default(now())
 }
+
+model MenuItem {
+  id           String   @id @default(cuid())
+  name         String   @unique
+  category     String   // суп, горячее, салат, десерт, закуска
+  description  String?
+  photoUrl     String?
+  ingredients  String[] // правильный состав
+  traps        String[] // ингредиенты-ловушки для неверных вариантов
+  isActive     Boolean  @default(true)
+  createdAt    DateTime @default(now())
+}
